@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebRTC 비디오 통화</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            padding: 30px;
+            max-width: 1200px;
+            width: 100%;
+        }
+
+        h1 {
+            text-align: center;
+            color: #333;
+            margin-bottom: 30px;
+        }
+
+        .controls {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 12px 24px;
+            font-size: 16px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.3s;
+            font-weight: 600;
+        }
+
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.2);
+        }
+
+        .btn-primary {
+            background: #667eea;
+            color: white;
+        }
+
+        .btn-success {
+            background: #48bb78;
+            color: white;
+        }
+
+        .btn-danger {
+            background: #f56565;
+            color: white;
+        }
+
+        .btn-secondary {
+            background: #718096;
+            color: white;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .video-container {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+            margin-top: 20px;
+        }
+
+        .video-wrapper {
+            position: relative;
+            background: #000;
+            border-radius: 12px;
+            overflow: hidden;
+            aspect-ratio: 16/9;
+        }
+
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        .video-label {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 5px 10px;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+
+        .status {
+            text-align: center;
+            margin: 20px 0;
+            padding: 15px;
+            border-radius: 8px;
+            font-weight: 500;
+        }
+
+        .status.connected {
+            background: #c6f6d5;
+            color: #22543d;
+        }
+
+        .status.disconnected {
+            background: #fed7d7;
+            color: #742a2a;
+        }
+
+        .status.connecting {
+            background: #feebc8;
+            color: #7c2d12;
+        }
+
+        .log {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f7fafc;
+            border-radius: 8px;
+            max-height: 200px;
+            overflow-y: auto;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+        }
+
+        .log-entry {
+            margin: 5px 0;
+            padding: 5px;
+            border-left: 3px solid #667eea;
+            padding-left: 10px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎥 WebRTC 비디오 통화</h1>
+        
+        <div class="controls">
+            <button id="startBtn" class="btn-primary">비디오 시작</button>
+            <button id="callBtn" class="btn-success" disabled>통화 시작</button>
+            <button id="hangupBtn" class="btn-danger" disabled>통화 종료</button>
+            <button id="toggleVideoBtn" class="btn-secondary" disabled>비디오 끄기/켜기</button>
+            <button id="toggleAudioBtn" class="btn-secondary" disabled>오디오 끄기/켜기</button>
+        </div>
+
+        <div id="status" class="status disconnected">연결 안 됨</div>
+
+        <div class="video-container">
+            <div class="video-wrapper">
+                <video id="localVideo" autoplay playsinline muted></video>
+                <div class="video-label">내 비디오</div>
+            </div>
+            <div class="video-wrapper">
+                <video id="remoteVideo" autoplay playsinline></video>
+                <div class="video-label">상대방 비디오</div>
+            </div>
+        </div>
+
+        <div class="log" id="log"></div>
+    </div>
+
+    <script>
+        // WebRTC 설정
+        const configuration = {
+            iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' }
+            ]
+        };
+
+        let localStream = null;
+        let remoteStream = null;
+        let peerConnection = null;
+        let socket = null;
+        let isVideoEnabled = true;
+        let isAudioEnabled = true;
+
+        const localVideo = document.getElementById('localVideo');
+        const remoteVideo = document.getElementById('remoteVideo');
+        const startBtn = document.getElementById('startBtn');
+        const callBtn = document.getElementById('callBtn');
+        const hangupBtn = document.getElementById('hangupBtn');
+        const toggleVideoBtn = document.getElementById('toggleVideoBtn');
+        const toggleAudioBtn = document.getElementById('toggleAudioBtn');
+        const statusDiv = document.getElementById('status');
+        const logDiv = document.getElementById('log');
+
+        // 로그 함수
+        function log(message) {
+            const entry = document.createElement('div');
+            entry.className = 'log-entry';
+            entry.textContent = new Date().toLocaleTimeString() + ': ' + message;
+            logDiv.appendChild(entry);
+            logDiv.scrollTop = logDiv.scrollHeight;
+            console.log(message);
+        }
+
+        // 상태 업데이트
+        function updateStatus(status, className) {
+            statusDiv.textContent = status;
+            statusDiv.className = 'status ' + className;
+        }
+
+        // WebSocket 연결
+        function connectSocket() {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = `${protocol}//${window.location.host}`;
+            
+            socket = new WebSocket(wsUrl);
+
+            socket.onopen = () => {
+                log('WebSocket 연결됨');
+                updateStatus('서버 연결됨', 'connected');
+            };
+
+            socket.onmessage = async (event) => {
+                const message = JSON.parse(event.data);
+                log('메시지 수신: ' + message.type);
+
+                switch (message.type) {
+                    case 'offer':
+                        await handleOffer(message);
+                        break;
+                    case 'answer':
+                        await handleAnswer(message);
+                        break;
+                    case 'ice-candidate':
+                        await handleIceCandidate(message);
+                        break;
+                    case 'user-joined':
+                        log('다른 사용자가 접속했습니다');
+                        break;
+                    case 'user-left':
+                        log('상대방이 나갔습니다');
+                        handleHangup();
+                        break;
+                }
+            };
+
+            socket.onerror = (error) => {
+                log('WebSocket 오류: ' + error);
+                updateStatus('연결 오류', 'disconnected');
+            };
+
+            socket.onclose = () => {
+                log('WebSocket 연결 종료');
+                updateStatus('연결 끊김', 'disconnected');
+            };
+        }
+
+        // 로컬 스트림 시작
+        async function startVideo() {
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: true,
+                    audio: true
+                });
+                
+                localVideo.srcObject = localStream;
+                log('로컬 비디오 스트림 시작됨');
+                
+                startBtn.disabled = true;
+                callBtn.disabled = false;
+                toggleVideoBtn.disabled = false;
+                toggleAudioBtn.disabled = false;
+                
+                updateStatus('비디오 준비됨', 'connected');
+            } catch (error) {
+                log('비디오 시작 오류: ' + error.message);
+                alert('비디오/오디오 접근 권한이 필요합니다.');
+            }
+        }
+
+        // PeerConnection 생성
+        function createPeerConnection() {
+            peerConnection = new RTCPeerConnection(configuration);
+
+            // 로컬 스트림 추가
+            localStream.getTracks().forEach(track => {
+                peerConnection.addTrack(track, localStream);
+            });
+
+            // 원격 스트림 처리
+            peerConnection.ontrack = (event) => {
+                remoteStream = event.streams[0];
+                remoteVideo.srcObject = remoteStream;
+                log('원격 스트림 수신됨');
+            };
+
+            // ICE 후보 처리
+            peerConnection.onicecandidate = (event) => {
+                if (event.candidate) {
+                    socket.send(JSON.stringify({
+                        type: 'ice-candidate',
+                        candidate: event.candidate
+                    }));
+                    log('ICE 후보 전송');
+                }
+            };
+
+            peerConnection.oniceconnectionstatechange = () => {
+                log('ICE 연결 상태: ' + peerConnection.iceConnectionState);
+                if (peerConnection.iceConnectionState === 'connected' || 
+                    peerConnection.iceConnectionState === 'completed') {
+                    updateStatus('통화 연결됨', 'connected');
+                } else if (peerConnection.iceConnectionState === 'disconnected' ||
+                           peerConnection.iceConnectionState === 'failed') {
+                    updateStatus('연결 끊김', 'disconnected');
+                }
+            };
+        }
+
+        // 통화 시작
+        async function startCall() {
+            if (!localStream) {
+                alert('먼저 비디오를 시작하세요');
+                return;
+            }
+
+            createPeerConnection();
+            
+            try {
+                const offer = await peerConnection.createOffer();
+                await peerConnection.setLocalDescription(offer);
+                
+                socket.send(JSON.stringify({
+                    type: 'offer',
+                    offer: offer
+                }));
+                
+                log('Offer 전송');
+                callBtn.disabled = true;
+                hangupBtn.disabled = false;
+                updateStatus('통화 연결 중...', 'connecting');
+            } catch (error) {
+                log('통화 시작 오류: ' + error.message);
+            }
+        }
+
+        // Offer 처리
+        async function handleOffer(message) {
+            if (!localStream) {
+                await startVideo();
+            }
+
+            if (!peerConnection) {
+                createPeerConnection();
+            }
+
+            try {
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(message.offer));
+                const answer = await peerConnection.createAnswer();
+                await peerConnection.setLocalDescription(answer);
+                
+                socket.send(JSON.stringify({
+                    type: 'answer',
+                    answer: answer
+                }));
+                
+                log('Answer 전송');
+                callBtn.disabled = true;
+                hangupBtn.disabled = false;
+                updateStatus('통화 연결 중...', 'connecting');
+            } catch (error) {
+                log('Offer 처리 오류: ' + error.message);
+            }
+        }
+
+        // Answer 처리
+        async function handleAnswer(message) {
+            try {
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(message.answer));
+                log('Answer 수신 및 설정 완료');
+            } catch (error) {
+                log('Answer 처리 오류: ' + error.message);
+            }
+        }
+
+        // ICE 후보 처리
+        async function handleIceCandidate(message) {
+            try {
+                await peerConnection.addIceCandidate(new RTCIceCandidate(message.candidate));
+                log('ICE 후보 추가됨');
+            } catch (error) {
+                log('ICE 후보 처리 오류: ' + error.message);
+            }
+        }
+
+        // 통화 종료
+        function handleHangup() {
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+
+            if (remoteVideo.srcObject) {
+                remoteVideo.srcObject = null;
+            }
+
+            callBtn.disabled = false;
+            hangupBtn.disabled = true;
+            updateStatus('통화 종료됨', 'disconnected');
+            log('통화 종료');
+        }
+
+        // 비디오 토글
+        function toggleVideo() {
+            if (localStream) {
+                const videoTrack = localStream.getVideoTracks()[0];
+                if (videoTrack) {
+                    isVideoEnabled = !isVideoEnabled;
+                    videoTrack.enabled = isVideoEnabled;
+                    toggleVideoBtn.textContent = isVideoEnabled ? '비디오 끄기' : '비디오 켜기';
+                    log('비디오 ' + (isVideoEnabled ? '켜짐' : '꺼짐'));
+                }
+            }
+        }
+
+        // 오디오 토글
+        function toggleAudio() {
+            if (localStream) {
+                const audioTrack = localStream.getAudioTracks()[0];
+                if (audioTrack) {
+                    isAudioEnabled = !isAudioEnabled;
+                    audioTrack.enabled = isAudioEnabled;
+                    toggleAudioBtn.textContent = isAudioEnabled ? '오디오 끄기' : '오디오 켜기';
+                    log('오디오 ' + (isAudioEnabled ? '켜짐' : '꺼짐'));
+                }
+            }
+        }
+
+        // 이벤트 리스너
+        startBtn.addEventListener('click', startVideo);
+        callBtn.addEventListener('click', startCall);
+        hangupBtn.addEventListener('click', handleHangup);
+        toggleVideoBtn.addEventListener('click', toggleVideo);
+        toggleAudioBtn.addEventListener('click', toggleAudio);
+
+        // 페이지 로드 시 WebSocket 연결
+        connectSocket();
+    </script>
+</body>
+</html>
+
